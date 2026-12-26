@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Iterable
 
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.utils import broadcast_pyobj
 from typing_extensions import Unpack
 
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler, OmniSchedulerArguments
@@ -64,9 +65,24 @@ class SophonThinkerScheduler(OmniScheduler):
     ) -> None:
         super().__init__(*args, **kwargs)
         self.thought_yield_s = thought_yield_s
+        self.admission_time_s = 0.0
         self.adder_classes: dict[type[PrefillAdder], type[PrefillAdder]] = {}
 
     def get_new_batch_prefill(self, running_batch):
+        if self.thought_yield_s > 0 and len(self.waiting_queue) > 0:
+            self.admission_time_s = time.monotonic()
+            if self.tp_size > 1:
+                # Tensor-parallel ranks must hold or admit the thought in the same pass, so they all read the first rank's clock.
+                [self.admission_time_s] = broadcast_pyobj(
+                    [self.admission_time_s],
+                    self.tp_group.rank,
+                    self.tp_cpu_group,
+                    src=self.tp_group.ranks[0],
+                )
+            else:
+                pass
+        else:
+            pass
         if self.thought_yield_s > 0 and len(self.waiting_queue) > 1:
             # A stable sort: arrival order within each rank. The first-come policy of a cache-less thinker keeps this order.
             queue = self.waiting_queue
@@ -90,7 +106,12 @@ class SophonThinkerScheduler(OmniScheduler):
                         *(getattr(self.running_batch, "reqs", None) or []),
                         *scheduler.waiting_queue,
                     ]
-                    if thought_waits(req, others, scheduler.thought_yield_s):
+                    if thought_waits(
+                        req,
+                        others,
+                        scheduler.thought_yield_s,
+                        clock=lambda: scheduler.admission_time_s,
+                    ):
                         # Not admitted in this pass; it stays in the waiting queue.
                         return AddReqResult.CONTINUE
                     else:
