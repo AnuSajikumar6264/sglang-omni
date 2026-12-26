@@ -187,6 +187,11 @@ def load_qwen3_tts_tokenizer(
             attn_implementation or "upstream-default",
         )
         tokenizer = Qwen3TTSTokenizer.from_pretrained(tokenizer_path, **kwargs)
+        # Transformers re-creates inv_freq only for classes named *RotaryEmbedding; qwen-tts spells it Rotatory, so the load leaves uninitialized memory there.
+        rotary = tokenizer.model.decoder.pre_transformer.rotary_emb
+        inv_freq, _ = rotary.rope_init_fn(rotary.config, rotary.inv_freq.device)
+        rotary.inv_freq.copy_(inv_freq)
+        rotary.original_inv_freq = rotary.inv_freq
         # note (ratish): converted right after the load, so the process's later allocations reuse the bf16 weights it frees; converted later, they sit between the decoder's weights and shrink the KV pool.
         if float32_encoder:
             load_float32_encoder_weights(tokenizer, checkpoint_dir)
