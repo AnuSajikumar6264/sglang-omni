@@ -162,7 +162,7 @@ OMP_THREAD_LIMIT=16 SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
   --port 8000
 ```
 
-`OMP_THREAD_LIMIT` caps every OpenMP team in the server. Without it llama.cpp starts one decode thread per two logical CPUs and one prompt thread per logical CPU, and `OMP_NUM_THREADS` does not limit llama.cpp. The cap reaches llama.cpp only when its build found OpenMP, which the default GCC build does: `llama_cpp.llama_print_system_info()` then reports `OPENMP = 1`. Without OpenMP llama.cpp runs its own thread pool at those default counts. On a two-socket Xeon 6980P with 512 logical CPUs, a warm request for a 4.6 s English clip took about 210 s without the cap and about 7 s with 16 threads; 32 threads gave the same latency on twice the cores, and 8 threads took about 10 s.
+`OMP_THREAD_LIMIT` caps every OpenMP team in the server. Without it llama.cpp starts one decode thread per two logical CPUs and one prompt thread per logical CPU, counted over the whole host and not over the [NUMA node](#numa) the process is bound to, and `OMP_NUM_THREADS` does not limit llama.cpp. The cap reaches llama.cpp only when its build found OpenMP, which the default GCC build does: `llama_cpp.llama_print_system_info()` then reports `OPENMP = 1`. Without OpenMP llama.cpp runs its own thread pool at those default counts. On a two-socket Xeon 6980P with 512 logical CPUs, where the process is bound to one 128-core node, a warm request for a 4.6 s English clip took about 280 s without the cap, 6.4 s with 8 threads, 4.4 s with 16 and 3.5 s with 32.
 
 Send one 5-15 second reference clip and its transcript:
 
