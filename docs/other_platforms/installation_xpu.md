@@ -1390,6 +1390,36 @@ The unit miss rate was 0.66% and 0.41% on the two servers, under the 1% target. 
 
 On one card, the server answers correctly, but units lag 2.2 to 2.7 s at the median. Perception, the Thinker and the Talker run in separate processes, and processes that share an XPU run their kernels in turn.
 
+### LLaDA3.0-Live (native full-duplex speech-to-speech, two XPUs)
+
+LLaDA3.0-Live is validated on two 24 GB Intel Arc Pro B60 cards. The audio tower and the Thinker run on the first card, the Talker and its speech decoder on the second. Precision is the same as on CUDA, and no stage runs on the CPU. The XPU installation includes every package it needs. Download the checkpoint, about 22 GB:
+
+```bash
+hf download inclusionAI/LLaDA3.0-Live --local-dir /path/to/LLaDA3.0-Live
+```
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --config examples/configs/llada3_live.yaml \
+  --model-path /path/to/LLaDA3.0-Live/thinker \
+  --enable-realtime --host 127.0.0.1 --port 8080 \
+  --max_sessions 2 \
+  --talker_compact_graphs true
+```
+
+The first start takes about 3 minutes while Triton compiles its kernels. Later starts take about 1 minute.
+
+**Request**
+
+```bash
+curl -fsS http://127.0.0.1:8080/v1/realtime/capabilities
+python examples/run_llada3_live.py question.wav --output reply.wav
+```
+
+**Expected result:** The first command prints `"native_full_duplex":true` once the server is ready, and fails until then. The second streams a 16 kHz mono PCM16 recording in real time and writes the spoken answer at 24 kHz. For live clients, interruption, `response.cancel` and background tasks, follow the [cookbook](../cookbook/llada3_live.md#stream-a-conversation).
+
 ### Audar-TTS-V1 Turbo (Arabic TTS with voice cloning, single XPU)
 
 The `audar-tts` extra builds `llama-cpp-python` for the CPU and pins `torchao==0.13.0`
