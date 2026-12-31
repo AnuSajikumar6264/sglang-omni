@@ -34,8 +34,8 @@ class GraphEntry:
 @dataclass
 class BatchItem:
     values: TensorMap
-    ready: torch.cuda.Event
-    result: Future[tuple[TensorMap, torch.cuda.Event]]
+    ready: torch.Event
+    result: Future[tuple[TensorMap, torch.Event]]
     opening: bool
     enqueued_at: float
 
@@ -119,7 +119,9 @@ def unpack(output: TensorMap, lengths: list[int]) -> list[TensorMap]:
 
 
 class BatchStage:
-    def __init__(self, name: str, module: nn.Module, capacity: int) -> None:
+    def __init__(
+        self, name: str, module: nn.Module, capacity: int, device: torch.device
+    ) -> None:
         self.name, self.module = name, module
         self.inputs, self.outputs = signature(name)
         self.entries: dict[tuple[int, int], GraphEntry] = {}
@@ -131,7 +133,8 @@ class BatchStage:
         self.warm_inputs: TensorMap | None = None
         self.opening_batch = min(capacity, 8)
         self.past_key = "talker_past_0_k" if name == "talker" else "mtp_past_0_k"
-        self.device = torch.cuda.current_device()
+        self.device = device
+        self.device_module = torch.get_device_module(device)
         self.thread = threading.Thread(
             target=self.loop, daemon=True, name=f"mtp-batch-{name}"
         )
@@ -170,9 +173,9 @@ class BatchStage:
             raise RuntimeError("MTP batch scheduler is closed")
         else:
             pass
-        ready = torch.cuda.Event()
+        ready = self.device_module.Event()
         ready.record()
-        future: Future[tuple[TensorMap, torch.cuda.Event]] = Future()
+        future: Future[tuple[TensorMap, torch.Event]] = Future()
         # note (SolarisAdams): All buckets use the same sample to build shape-specific graphs.
         if pin and not self.buckets and self.warm_inputs is None:
             self.warm_inputs = values
@@ -182,12 +185,12 @@ class BatchStage:
             BatchItem(values, ready, future, pin, time.perf_counter())
         )
         output, complete = future.result()
-        torch.cuda.current_stream().wait_event(complete)
+        self.device_module.current_stream().wait_event(complete)
         return output
 
     @torch.inference_mode()
     def loop(self) -> None:
-        torch.cuda.set_device(self.device)
+        current_platform.set_device(self.device)
         pending = None
         while True:
             first = pending if pending is not None else self.queue.get()
@@ -241,7 +244,7 @@ class BatchStage:
                 jobs.append(job)
             try:
                 for job in jobs:
-                    torch.cuda.current_stream().wait_event(job.ready)
+                    self.device_module.current_stream().wait_event(job.ready)
                 inputs = [job.values for job in jobs]
                 bucket = 0
                 if self.buckets:
@@ -260,7 +263,7 @@ class BatchStage:
                     pass
                 output = self.replay(values)
                 rows = unpack(output, lengths)
-                complete = torch.cuda.Event()
+                complete = self.device_module.Event()
                 complete.record()
                 for job, row in zip(jobs, rows):
                     job.result.set_result((row, complete))
@@ -313,7 +316,7 @@ class BatchStage:
                     self.entries[size, bucket] = GraphEntry(
                         graph, inputs, result, bank, keys
                     )
-        torch.cuda.synchronize()
+        self.device_module.synchronize()
         self.warm_inputs = None
         self.buckets = buckets
 

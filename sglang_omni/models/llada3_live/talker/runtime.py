@@ -105,8 +105,8 @@ class MTPRuntime:
         self.prefix_cache = StageOutputCache(
             max_size=32, name="llada_live_talker_prefix"
         )
-        self.decoder = BatchStage("talker", talker, capacity)
-        self.acoustic = BatchStage("acoustic", acoustic, capacity)
+        self.decoder = BatchStage("talker", talker, capacity, device)
+        self.acoustic = BatchStage("acoustic", acoustic, capacity, device)
         self.workers = (self.decoder, self.acoustic)
 
     def close(self) -> None:

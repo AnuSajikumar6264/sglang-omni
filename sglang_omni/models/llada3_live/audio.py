@@ -13,6 +13,8 @@ from torch import nn
 from transformers import WhisperFeatureExtractor
 
 from sglang_omni.models.llada3_live.config import SAMPLE_RATE_HZ, SAMPLES_PER_BLOCK
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph
 
 
 class AudioConfig(BaseModel):
@@ -129,24 +131,23 @@ class StreamingAudio(nn.Module):
                 strict=True,
             )
         self.to(device=device, dtype=torch.bfloat16).eval().requires_grad_(False)
-        self.graphs: dict[
-            int, tuple[torch.cuda.CUDAGraph, torch.Tensor, torch.Tensor]
-        ] = {}
-        if capture:
-            stream = torch.cuda.Stream(device=device)
-            stream.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(stream), torch.inference_mode():
+        self.graphs: dict[int, tuple[ReplayableGraph, torch.Tensor, torch.Tensor]] = {}
+        backend = current_platform.get_device_graph_backend(torch.device(device))
+        if capture and backend is not None:
+            device_module = torch.get_device_module(device)
+            stream = device_module.Stream(device=device)
+            stream.wait_stream(device_module.current_stream())
+            with device_module.stream(stream), torch.inference_mode():
                 for count in range(1, 10):
                     window = torch.zeros(
                         count * 5, config.d_model, device=device, dtype=torch.bfloat16
                     )
                     self.forward(window)
                     self.forward(window)
-                    graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(graph, stream=stream):
+                    with backend.capture(stream=stream) as graph:
                         result = self.forward(window)
                     self.graphs[count] = (graph, window, result)
-            torch.cuda.current_stream().wait_stream(stream)
+            device_module.current_stream().wait_stream(stream)
         else:
             pass
 

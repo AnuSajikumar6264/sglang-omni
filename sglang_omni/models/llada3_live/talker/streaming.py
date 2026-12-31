@@ -85,7 +85,7 @@ def compact_kv(
         )
     )
     delta = torch.full_like(indices[prefix_len:], prefix_len - recent_start)
-    if cache[0].is_cuda:
+    if device.type != "cpu":
         # note (SolarisAdams): Gather across layers in one launch. Do not hold the temporary stack while rotating keys, or mutate the cached speaker prefix.
         slab = torch.stack(cache).index_select(3, indices)
         keys = slab[::2, :, :, prefix_len:, :]
