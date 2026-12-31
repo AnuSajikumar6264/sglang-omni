@@ -58,8 +58,11 @@ class MTPRuntime:
     """Prepare shared stages, cache speaker prefixes and stream text embeddings."""
 
     def __init__(self, root: Path, device: torch.device, capacity: int) -> None:
-        if device.type != "cuda" or not torch.cuda.is_bf16_supported():
-            raise ValueError("SGLang MTP requires a BF16-capable NVIDIA GPU")
+        if (
+            device.type not in ("cuda", "xpu")
+            or not torch.get_device_module(device).is_bf16_supported()
+        ):
+            raise ValueError("SGLang MTP requires a BF16-capable NVIDIA or Intel GPU")
         else:
             raw = Checkpoint(root)
         self.vocab_size = raw.mtp["vocab_size"]

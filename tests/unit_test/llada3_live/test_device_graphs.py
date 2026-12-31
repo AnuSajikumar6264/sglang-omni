@@ -14,7 +14,10 @@ from sglang_omni.models.llada3_live import audio
 from sglang_omni.models.llada3_live.audio import AudioConfig, StreamingAudio
 from sglang_omni.models.llada3_live.config import SAMPLES_PER_BLOCK
 from sglang_omni.models.llada3_live.talker.checkpoint import TALKER_PAST
+from sglang_omni.models.llada3_live.talker.graphs import attend
 from sglang_omni.models.llada3_live.talker.mtp_batch import BatchStage
+from sglang_omni.models.llada3_live.talker.mtp_sglang import SRTTalker
+from sglang_omni.models.llada3_live.talker.runtime import MTPRuntime
 from sglang_omni.models.llada3_live.talker.streaming import compact_kv
 from tests.unit_test.fixtures.accelerator import (
     assert_replay_matches_eager,
@@ -87,6 +90,22 @@ def test_worker_replay_matches_eager_for_concurrent_replies(compact: bool) -> No
 
 
 @pytest.mark.accelerator
+def test_srt_decode_attention_ignores_left_padding() -> None:
+    device = require_device_streams(TALKER_DEVICES)
+    generator = torch.Generator().manual_seed(0)
+    query = torch.randn(2, 16, 1, 128, generator=generator).to(device)
+    key, value = torch.randn(2, 2, 8, 70, 128, generator=generator).to(device)
+    bias = torch.zeros(2, 1, 1, 70, device=device)
+    bias[0, ..., :40] = -1e4
+    talker = SRTTalker({})
+    attended = talker.attention(query, key, value, talker.prepare_mask(bias), 128, 2)
+    query, key, value = (x.bfloat16().float() for x in (query, key, value))
+    torch.testing.assert_close(
+        attended.float(), attend(query, key, value, bias, 128, 2), atol=0.02, rtol=0
+    )
+
+
+@pytest.mark.accelerator
 @pytest.mark.parametrize("layout", ["half", "interleaved"])
 def test_compacted_cache_matches_cpu(layout: str) -> None:
     device = require_device_streams(TALKER_DEVICES)
@@ -150,3 +169,8 @@ def test_audio_stays_eager_without_a_graph_backend(
     assert not tower.graphs
     rows = tower.encode(bytes(2 * SAMPLES_PER_BLOCK), deque(maxlen=8))
     assert rows.shape == (5, audio_config.adapter_output_dim)
+
+
+def test_talker_rejects_a_device_without_srt_kernels(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="NVIDIA or Intel GPU"):
+        MTPRuntime(tmp_path, torch.device("cpu"), 1)

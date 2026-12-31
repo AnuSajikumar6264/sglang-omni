@@ -4,7 +4,6 @@
 from collections.abc import Iterator
 
 import numpy as np
-import torch
 
 from sglang_omni.models.llada3_live.config import component_path
 from sglang_omni.models.llada3_live.speech import SpeechHooks
@@ -13,6 +12,7 @@ from sglang_omni.models.llada3_live.talker.modeling_talker import (
     ReindexConfig,
 )
 from sglang_omni.models.llada3_live.talker.runtime import MTPRuntime
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.session import SessionScheduler
 from sglang_omni.utils.device import resolve_concrete_device
 
@@ -42,13 +42,13 @@ def create_talker(
     gpu_id: int | None = None,
 ) -> SessionScheduler:
     target = resolve_concrete_device(device, gpu_id)
-    torch.cuda.set_device(target)
+    current_platform.set_device(target)
     runtime = MTPRuntime(component_path(model_path, "talker"), target, max_sessions)
 
     def synthesize(
         text: Iterator[str], *, language: str, instruct: str = ""
     ) -> Iterator[np.ndarray]:
-        torch.cuda.set_device(target)
+        current_platform.set_device(target)
         yield from model.synthesize_stream(
             text, speaker=speaker, language=language, instruct=instruct
         )
