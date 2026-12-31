@@ -28,6 +28,8 @@ from sglang_omni.model_runner.prefill_inputs import (
 from sglang_omni.model_runner.sglang_model_runner import filter_weights_by_prefix
 from sglang_omni.models.llada3_live.adapter import LiveAdapter
 from sglang_omni.models.llada3_live.config import CONTEXT_LENGTH, component_path
+from sglang_omni.models.llada3_live.latent_attention import extend_latent_attention
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import GenerationDefaults, TtsEngineBuilder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -37,6 +39,8 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
     session_prefill_rows,
 )
 from sglang_omni.scheduling.types import SchedulerRequest
+
+XPU_DECODE_KV_SPLITS = 32
 
 
 class LiveConfig(BailingHybridConfig):
@@ -176,7 +180,7 @@ class ThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
         AutoConfig.register(LiveConfig.model_type, LiveConfig, exist_ok=True)
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        return dict(
+        defaults: GenerationDefaults = dict(
             dtype=dtype,
             enable_torch_compile=False,
             attention_backend="triton",
@@ -197,6 +201,11 @@ class ThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
             max_total_tokens=self.max_sessions * CONTEXT_LENGTH,
             trust_remote_code=False,
         )
+        if current_platform.is_xpu():
+            defaults["triton_attention_num_kv_splits"] = XPU_DECODE_KV_SPLITS
+        else:
+            pass
+        return defaults
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         config = resolved_view(server_args)
@@ -251,6 +260,13 @@ class ThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
         server_args: ServerArgs,
     ) -> None:
         """Audio buffers are allocated before the KV pool."""
+        attention_backend = model_worker.model_runner.attn_backend
+        if current_platform.is_xpu():
+            attention_backend.full_attn_backend.extend_attention_fwd = (
+                extend_latent_attention
+            )
+        else:
+            pass
 
     def make_adapters(self, model: nn.Module) -> tuple[None, None]:
         return None, None

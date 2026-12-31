@@ -4,15 +4,21 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
 from safetensors.torch import save_file
+from sglang.kernels.ops.attention.extend_attention import extend_attention_fwd
 
-from sglang_omni.models.llada3_live import audio
+from sglang_omni.models.llada3_live import audio, engine
 from sglang_omni.models.llada3_live.audio import AudioConfig, StreamingAudio
 from sglang_omni.models.llada3_live.config import SAMPLES_PER_BLOCK
+from sglang_omni.models.llada3_live.latent_attention import (
+    MAX_MATRIX_EXTEND_TOKENS,
+    extend_latent_attention,
+)
 from sglang_omni.models.llada3_live.talker.checkpoint import TALKER_PAST
 from sglang_omni.models.llada3_live.talker.graphs import attend
 from sglang_omni.models.llada3_live.talker.mtp_batch import BatchStage
@@ -160,6 +166,78 @@ def test_audio_graphs_match_eager_across_the_left_context(
         pcm = noise.integers(-9000, 9000, SAMPLES_PER_BLOCK, np.int16).tobytes()
         replayed = graphed.encode(pcm, histories[0])
         assert_replay_matches_eager(replayed, eager.encode(pcm, histories[1]), device)
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize("unit_lengths", [(17, 18), (1, MAX_MATRIX_EXTEND_TOKENS + 1)])
+def test_unit_extend_matches_the_srt_kernel(unit_lengths: tuple[int, int]) -> None:
+    device = require_device_streams(TALKER_DEVICES)
+    generator = torch.Generator().manual_seed(0)
+    prefix_lengths = (130, 45)
+
+    def draw(*shape: int) -> torch.Tensor:
+        return torch.randn(shape, generator=generator).to(device, torch.bfloat16)
+
+    def offsets(lengths: tuple[int, int]) -> torch.Tensor:
+        return torch.tensor([0, lengths[0], sum(lengths)], device=device).int()
+
+    keys, values = draw(400, 1, 576), draw(400, 1, 512)
+    unit_keys = draw(sum(unit_lengths), 1, 576)
+    unit_values = draw(sum(unit_lengths), 1, 512)
+    queries = draw(sum(unit_lengths), 16, 576) * 0.3
+    slots = torch.randperm(400, generator=generator)[: sum(prefix_lengths)]
+    outputs = []
+    for extend in (extend_attention_fwd, extend_latent_attention):
+        attended = torch.zeros(
+            sum(unit_lengths), 16, 512, device=device, dtype=torch.bfloat16
+        )
+        extend(
+            queries,
+            unit_keys,
+            unit_values,
+            attended,
+            keys,
+            values,
+            offsets(unit_lengths),
+            offsets(prefix_lengths),
+            slots.int().to(device),
+            None,
+            True,
+            None,
+            max(unit_lengths),
+            1.0,
+            1.0,
+            192**-0.5,
+            extend_seq_lens_cpu=list(unit_lengths),
+        )
+        outputs.append(attended.float())
+    torch.testing.assert_close(outputs[1], outputs[0], atol=0.02, rtol=0)
+
+
+@pytest.mark.parametrize("is_xpu", [False, True])
+def test_only_xpu_replaces_the_extend_kernel(
+    monkeypatch: pytest.MonkeyPatch, is_xpu: bool
+) -> None:
+    monkeypatch.setattr(
+        engine, "current_platform", SimpleNamespace(is_xpu=lambda: is_xpu)
+    )
+    backend = SimpleNamespace(extend_attention_fwd=extend_attention_fwd)
+    worker = SimpleNamespace(
+        model_runner=SimpleNamespace(
+            attn_backend=SimpleNamespace(full_attn_backend=backend)
+        )
+    )
+    builder = engine.ThinkerBuilder(max_sessions=2, tp_rank=0, nccl_port=None)
+    builder.setup_model(
+        model_worker=worker,
+        checkpoint_dir="",
+        device="",
+        gpu_id=0,
+        server_args=None,
+    )
+    assert (backend.extend_attention_fwd is extend_latent_attention) == is_xpu
+    defaults = builder.generation_defaults(dtype="bfloat16")
+    assert defaults.get("triton_attention_num_kv_splits") == (32 if is_xpu else None)
 
 
 def test_audio_stays_eager_without_a_graph_backend(
