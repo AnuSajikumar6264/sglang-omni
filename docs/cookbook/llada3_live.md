@@ -4,7 +4,7 @@ Serve LLaDA3.0-Live through the [native full-duplex protocol](../developer_refer
 
 ## Start the server
 
-Follow the [CUDA installation guide](../get_started/installation.md). Use BF16-capable NVIDIA GPUs and a local LLaDA3.0-Live checkpoint with sibling `thinker/` and `talker/` directories. Each component needs its own `config.json`, `model.safetensors` and tokenizer files. The Thinker configuration must include the 400 ms duplex protocol and the default system prompt. The inference code runs from SGLang-Omni without executing Python files from the checkpoint.
+Follow the [CUDA installation guide](../get_started/installation.md). Use BF16-capable NVIDIA GPUs, or two Intel Arc Pro B60 cards with the [Intel XPU recipe](../other_platforms/installation_xpu.md#llada30-live-native-full-duplex-speech-to-speech-two-xpus), and a local LLaDA3.0-Live checkpoint with sibling `thinker/` and `talker/` directories. Each component needs its own `config.json`, `model.safetensors` and tokenizer files. The Thinker configuration must include the 400 ms duplex protocol and the default system prompt. The inference code runs from SGLang-Omni without executing Python files from the checkpoint.
 
 Run the following command from the repository root. Point `--model-path` at the Thinker directory if the bundle has no top-level configuration.
 
@@ -85,4 +85,4 @@ python examples/run_llada3_live.py train-question.wav --task-result "The next tr
 
 ## Session limits
 
-The audio tower retains up to eight preceding convolution outputs per session. The Thinker retains its prompt and dialogue up to 32,768 tokens. Start a new session when the context fills. The Talker uses a separate stream per reply, with shared microbatches and CUDA graphs for common cache lengths.
+The audio tower retains up to eight preceding convolution outputs per session. The Thinker retains its prompt and dialogue up to 32,768 tokens. Start a new session when the context fills. The Talker uses a separate stream per reply, with shared microbatches and device graphs for common cache lengths.
