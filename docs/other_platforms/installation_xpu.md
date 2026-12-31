@@ -1420,6 +1420,23 @@ python examples/run_llada3_live.py question.wav --output reply.wav
 
 **Expected result:** The first command prints `"native_full_duplex":true` once the server is ready, and fails until then. The second streams a 16 kHz mono PCM16 recording in real time and writes the spoken answer at 24 kHz. For live clients, interruption, `response.cancel` and background tasks, follow the [cookbook](../cookbook/llada3_live.md#stream-a-conversation).
 
+On two Arc Pro B60 cards, with recorded speech streamed in real time:
+
+| Measurement | Result |
+| --- | --- |
+| Time from the end of a 400 ms unit to its result, 1,686 units | p50 135 ms, p95 227 ms, max 379 ms |
+| End of a question to the first audio, 38 replies | p50 1.03 s, p95 1.16 s |
+| `response.cancel` to its acknowledgement, 24 cancels | p50 10 ms, p95 197 ms |
+| Memory in use, first card / second card | 18.3 GiB / 9.4 GiB |
+
+- **Call length:** a call stays real time until the 32,768-token context fills, after about 11 minutes. The session then ends with `context_exhausted`, and the client has to open a new one.
+- **Sessions:** two callers can speak at once. Keep `--max_sessions 2`: the Talker needs 0.71 s per second of speech with two replies, 1.01 s with three and 1.26 s with four.
+- **Memory:** `--talker_compact_graphs true` keeps the Talker's reserved memory at about 8 GiB. The full set of graphs reserves 17 to 18 GiB.
+- **After a cancel:** the Thinker is not told that its speech was stopped. When a question followed a cancelled story, it gave no answer in 5 of 24 dialogues, so an application may need to let the user ask again.
+- **Repeatability:** replies to the same recording can differ between runs, even at temperature 0.
+
+If units take longer and longer and the session ends with `buffer_overflow`, check that no other process is using either card.
+
 ### Audar-TTS-V1 Turbo (Arabic TTS with voice cloning, single XPU)
 
 The `audar-tts` extra builds `llama-cpp-python` for the CPU and pins `torchao==0.13.0`
