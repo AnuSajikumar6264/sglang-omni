@@ -34,6 +34,8 @@ sgl-omni serve --config examples/configs/moss_speech.yaml --model-name moss-spee
 
 The example uses one CUDA GPU with BF16 autoregressive weights, FlashInfer attention, and decode CUDA Graphs. It sets `ar_engine.engine.max_running_requests` to 16 (C16). The model config defaults to four concurrent AR requests. The KV cache uses the memory left in the `ar_engine` budget, so long replies do not wait for each other. Preprocessing encodes spoken questions and voice references, and the vocoder generates audio one reply at a time. Text replies skip the vocoder. Both codec stages download `OpenMOSS-Team/MOSS-Speech-Codec` at the revision above. To use another copy, set `preprocessing.factory.codec_path` and `audio_vocoder.factory.codec_path` to a local directory or to `<repo_id>@<40-character commit>`. Set `--ar_engine.engine.disable_cuda_graph true` for eager execution.
 
+On Intel XPU, follow the [Intel XPU guide](../other_platforms/installation_xpu.md#moss-speech-text-and-speech-chat-one-or-two-xpus) for the install steps and memory shares.
+
 ## Send text and spoken questions
 
 For each speech reply, send `audio.ref_audio` as a data URI, an HTTP(S) URL or a server-side file path allowed by the server's media policy. Use a voice clip of at most 30 seconds. The server averages stereo questions and voice clips to mono. URLs for spoken questions and voice references must resolve to public addresses, and each download is limited to 10 MiB. Send longer questions as `input_audio` data.

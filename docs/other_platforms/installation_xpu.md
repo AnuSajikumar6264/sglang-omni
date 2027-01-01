@@ -50,7 +50,7 @@ PYTHON=$(which python) scripts/xpu/install_xpu.sh --check
 PYTHON=$(which python) scripts/xpu/install_xpu.sh
 ```
 
-Pick extras with `--extras` (comma-separated). `[eval]` adds SeedTTS/WER tools and tests; `[all]` is an alias. See [Fun-CosyVoice3](#fun-cosyvoice3-text-to-speech-single-xpu), [Zonos2](#zonos2-moe-tts-single-xpu), and [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu) for their optional dependencies, and [Fish Audio S2-Pro](#fish-audio-s2-pro-text-to-speech-single-xpu) and [Fish Audio Drama 3](#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel) for packages that install outside the manifest.
+Pick extras with `--extras` (comma-separated). `[eval]` adds SeedTTS/WER tools and tests; `[all]` is an alias. See [Fun-CosyVoice3](#fun-cosyvoice3-text-to-speech-single-xpu), [MOSS-Speech](#moss-speech-text-and-speech-chat-one-or-two-xpus), [Zonos2](#zonos2-moe-tts-single-xpu), and [Audar-TTS](#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu) for their optional dependencies, and [Fish Audio S2-Pro](#fish-audio-s2-pro-text-to-speech-single-xpu) and [Fish Audio Drama 3](#fish-audio-drama-3-moe-tts-multi-xpu-tensor-parallel) for packages that install outside the manifest.
 
 ```bash
 scripts/xpu/install_xpu.sh --extras eval           # core + SeedTTS/WER eval + tests
@@ -1594,6 +1594,48 @@ Two of those settings are what four 24 GB cards need beside the thinker's weight
 - The two encoder settings move the image encoder to card 1 and the audio encoder to card 2, each in its own process because a process holds stages on one card only. Without them the text-only launch puts both encoders on card 0 beside the first rank. At 4 concurrent MMMU requests card 0 then needed 24.75 GiB of its 23.91 GiB and one request ran past the benchmark's 300 s limit; at fraction 0.80, 37 of 64 requests failed. With the encoders moved, no card used more than 22.9 GiB and the slowest of 48 requests at 4 concurrent took 76 s.
 
 Against the same launch without the draft, the draft served MMMU (answers of a few hundred tokens) 1.67-1.76x the requests per second at 4 concurrent requests and 1.05-1.23x at 16, and MMSU (one-token answers) 1.11-1.30x at 1 and 0.77-0.92x at 4 to 16; see [speculative decoding on XPU](#speculative-decoding-dflash-and-dspark-drafts). At 1 concurrent MMMU request it served 2.6-2.8x in an earlier run that kept both encoders on card 0, with plain decoding at fraction 0.80 and the draft at 0.80 and 0.68. The draft verifies greedily on XPU. The thinker's requests are greedy by default (`temperature` 0), so they are served; a request with `temperature` above 0 and `top_k` other than 1 that asks for more than one token returns HTTP 400.
+
+### MOSS-Speech (text and speech chat, one or two XPUs)
+
+MOSS-Speech answers text or spoken questions with text or speech. Install its extra through the helper above, not with `pip install -e ".[moss-speech]"`, which would resolve the CUDA project file. The helper builds without isolation and `pyworld==0.3.4` has no wheel for Python 3.12, so install Cython first. Then clone MOSS-Speech and Matcha-TTS and export `PYTHONPATH` as in the [MOSS-Speech cookbook](../cookbook/moss_speech.md#install-codec-dependencies), without its `uv pip install` line. Those commands read `VIRTUAL_ENV`, so in a conda environment set `VIRTUAL_ENV="$CONDA_PREFIX"` first.
+
+```bash
+pip install Cython
+scripts/xpu/install_xpu.sh --extras moss-speech
+```
+
+**Launch**
+
+Two 24 GB cards keep the codec apart from the language model and leave room for about 28,900 KV tokens.
+
+```bash
+sgl-omni serve --config examples/configs/moss_speech.yaml --model-name moss-speech --port 8008 \
+  --ar_engine.gpu 1 --ar_engine.gpu_memory_fraction 0.90
+```
+
+One 24 GB card also serves the model with about 9,800 KV tokens. Lower the language model's share, because the default shares fill the card and the driver then pages device memory to the host.
+
+```bash
+sgl-omni serve --model-path ./weights/MOSS-Speech --model-name moss-speech --port 8008 \
+  --preprocessing.gpu_memory_fraction 0.08 --ar_engine.gpu_memory_fraction 0.78 \
+  --audio_vocoder.gpu_memory_fraction 0.12
+```
+
+Vocoder memory grows with the square of the reply length. On one Arc Pro B60 a 75-second reply decoded, and a 200-second one returned HTTP 500 for out of memory while the server kept serving. Set `max_tokens` to 900 or less for speech replies there, about 72 seconds at 12.5 audio tokens per second.
+
+Attention runs on SGLang's `intel_xpu` backend and decode runs on captured device graphs. The vocoder decodes one reply at a time, so concurrent speech replies queue there. The first reply of each new length takes a second or two longer while oneDNN builds its kernels.
+
+**Request**
+
+```bash
+curl -s http://localhost:8008/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"model":"moss-speech","modalities":["text"],"stream":false,"max_tokens":128,
+       "messages":[{"role":"user","content":"What is the capital of France?"}]}'
+```
+
+See the [cookbook](../cookbook/moss_speech.md#send-text-and-spoken-questions) for spoken questions and speech replies.
+
+**Expected result:** A text answer that names Paris.
 
 ### MiniCPM-o 4.5 (omni chat and speech, single XPU)
 
