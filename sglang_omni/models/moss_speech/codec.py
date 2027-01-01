@@ -37,6 +37,7 @@ from sglang_omni.utils.audio import (
     decode_audio_data_uri,
 )
 from sglang_omni.utils.audio_payload import audio_waveform_payload
+from sglang_omni.utils.device import device_guard
 
 DEFAULT_CODEC = (
     "OpenMOSS-Team/MOSS-Speech-Codec@eeec733e4e1dea7da444d332d8e1621ef257414c"
@@ -127,15 +128,16 @@ class AudioDecoder(Protocol):
 def codec_rng(
     device: torch.device, *, initializing_decoder: bool = False
 ) -> Iterator[None]:
+    device_type = "xpu" if device.type == "xpu" else "cuda"
     if initializing_decoder:
-        # note (BraveBeter): The Flow constructor reseeds all visible CUDA generators.
-        devices = range(torch.cuda.device_count())
+        # note (BraveBeter): The Flow constructor reseeds all visible accelerator generators.
+        devices = range(torch.get_device_module(device_type).device_count())
     else:
-        devices = [device] if device.type == "cuda" else []
+        devices = [device] if device.type == device_type else []
     python_state = random.getstate()
     numpy_state = np.random.get_state()
     try:
-        with torch.random.fork_rng(devices=devices):
+        with torch.random.fork_rng(devices=devices, device_type=device_type):
             yield
     finally:
         random.setstate(python_state)
@@ -357,6 +359,13 @@ class MossSpeechCodec:
                 deterministic=True,
                 allow_tf32=torch.backends.cudnn.allow_tf32,
             ),
+            torch.backends.mkldnn.flags(
+                enabled=torch.backends.mkldnn.enabled,
+                deterministic=self.device.type == "xpu"
+                or torch.backends.mkldnn.deterministic,
+                allow_tf32=torch.backends.mkldnn.allow_tf32,
+                fp32_precision=torch.backends.mkldnn.fp32_precision,
+            ),
         ):
             assert (
                 state.reference_waveform is not None
@@ -368,9 +377,11 @@ class MossSpeechCodec:
             random.seed(state.effective_seed)
             np.random.seed(state.effective_seed % (1 << 32))
             torch.default_generator.manual_seed(state.effective_seed)
-            if self.device.type == "cuda":
-                with torch.cuda.device(self.device):
-                    torch.cuda.manual_seed(state.effective_seed)
+            if self.device.type in ("cuda", "xpu"):
+                with device_guard(self.device):
+                    torch.get_device_module(self.device).manual_seed(
+                        state.effective_seed
+                    )
             else:
                 pass
             waveform, _ = self.decoder.token2wav(

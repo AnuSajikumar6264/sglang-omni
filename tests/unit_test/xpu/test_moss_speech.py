@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""MOSS-Speech on Intel XPU: engine policy and paged KV limits."""
+"""MOSS-Speech on Intel XPU: engine policy, paged KV limits and codec seeding."""
 
 from __future__ import annotations
 
@@ -47,8 +47,13 @@ from tests.unit_test.fixtures.moss_speech_model import (
     checkpoint_weights,
 )
 
+XPU = torch.device("xpu", 0)
 PAGE_TOKENS = 128
 POOL_TOKENS = 150 * PAGE_TOKENS
+
+requires_xpu = pytest.mark.skipif(
+    not (hasattr(torch, "xpu") and torch.xpu.is_available()), reason="needs Intel XPU"
+)
 
 
 @pytest.mark.parametrize(
@@ -118,3 +123,68 @@ def test_the_longest_accepted_request_leaves_the_page_admission_charges(
     assert scheduler.max_req_len + page_size < POOL_TOKENS
     assert scheduler.max_req_len == POOL_TOKENS - 2 * page_size
     assert scheduler.max_req_input_len == scheduler.max_req_len - 1
+
+
+class DeviceNoiseDecoder(OfflineDecoder):
+    def token2wav(
+        self,
+        token: torch.Tensor,
+        uuid: str,
+        *,
+        prompt_token: torch.Tensor,
+        prompt_feat: torch.Tensor,
+        embedding: torch.Tensor,
+        finalize: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        conditioning = (token, prompt_token, prompt_feat, embedding)
+        assert {tensor.device.type for tensor in conditioning} == {"xpu"}
+        assert torch.backends.mkldnn.deterministic
+        assert not torch.backends.mkldnn.allow_tf32
+        return torch.rand(1, 1920, device=token.device), prompt_feat
+
+
+@pytest.mark.accelerator
+@requires_xpu
+def test_the_request_seed_controls_vocoder_noise_drawn_on_xpu() -> None:
+    codec = make_codec()
+    waveform, tokens = codec.encode_reference(audio_reference())
+    codec.device = XPU
+    codec.decoder = DeviceNoiseDecoder()
+
+    def decode(seed: int) -> bytes:
+        state = MossSpeechState(
+            reference_waveform=waveform,
+            reference_tokens=tokens,
+            audio_codes=[3, 4],
+            effective_seed=seed,
+        )
+        payload = StagePayload("reply", OmniRequest(inputs="Hello"), state.to_dict())
+        return codec.decode(payload).data["audio_waveform"]
+
+    device_state = torch.xpu.get_rng_state(XPU)
+    was_deterministic = torch.backends.mkldnn.deterministic
+
+    first, other, repeated = decode(7), decode(8), decode(7)
+
+    assert first == repeated
+    assert first != other
+    assert torch.equal(torch.xpu.get_rng_state(XPU), device_state)
+    assert torch.backends.mkldnn.deterministic == was_deterministic
+
+
+@pytest.mark.accelerator
+@requires_xpu
+def test_loading_the_decoder_keeps_the_random_streams_of_every_xpu() -> None:
+    def build_decoder(**options: Path | torch.device) -> torch.nn.Module:
+        torch.manual_seed(0)
+        return torch.nn.Identity()
+
+    before = torch.xpu.get_rng_state_all()
+    with patch(
+        "sglang_omni.models.moss_speech.codec.get_class_from_dynamic_module",
+        return_value=build_decoder,
+    ):
+        MossSpeechCodec("codec", XPU, load_decoder=True)
+
+    for restored, original in zip(torch.xpu.get_rng_state_all(), before, strict=True):
+        assert torch.equal(restored, original)
