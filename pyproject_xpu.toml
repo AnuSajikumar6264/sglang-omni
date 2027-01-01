@@ -132,6 +132,18 @@ fun-cosyvoice3 = [
     "matplotlib",
     "hydra-core",
 ]
+moss-speech = [
+    "conformer==0.3.2",
+    "gdown==5.1.0",
+    "hydra-core",
+    "hyperpyyaml==1.2.3",
+    "lightning==2.6.5",
+    "matplotlib",
+    "pyworld==0.3.4",
+    "setuptools<80",  # pyworld imports pkg_resources.
+    "ruamel.yaml>=0.17.28,<0.19",  # HyperPyYAML's loader is incompatible with 0.19.
+    "wget==3.2",
+]
 index-echo-s2st = [
     "pyopenjtalk==0.4.1",
 ]
