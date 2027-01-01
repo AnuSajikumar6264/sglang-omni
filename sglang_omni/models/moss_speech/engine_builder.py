@@ -26,6 +26,7 @@ from sglang_omni.models.moss_speech.request_builders import (
     build_sglang_moss_request,
 )
 from sglang_omni.models.moss_speech.sglang_model import MossSpeechSGLangModel
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
@@ -42,6 +43,11 @@ REQUIRED_ENGINE_SETTINGS: dict[str, str | int | bool] = {
     "chunked_prefill_size": -1,
     "trust_remote_code": False,
 }
+
+
+def graph_attention_backend() -> str:
+    """The attention backend whose decode this platform's device graphs can capture."""
+    return "intel_xpu" if current_platform.is_xpu() else "flashinfer"
 
 
 class RequestBuilder(Protocol):
@@ -75,7 +81,7 @@ class MossSpeechEngineBuilder(
         else:
             return {
                 "max_running_requests": max_running_requests,
-                "attention_backend": "flashinfer",
+                "attention_backend": graph_attention_backend(),
                 "cuda_graph_max_bs": max_running_requests,
                 **REQUIRED_ENGINE_SETTINGS,
             }
@@ -100,19 +106,20 @@ class MossSpeechEngineBuilder(
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         configuration = resolved_view(server_args)
         attention_backends = attention_backends_of(configuration)
+        graph_backend = graph_attention_backend()
         if any(
-            backend not in ("torch_native", "flashinfer")
+            backend not in ("torch_native", graph_backend)
             for backend in attention_backends
         ):
             raise ValueError(
-                "MOSS-Speech requires flashinfer or torch_native attention"
+                f"MOSS-Speech requires {graph_backend} or torch_native attention"
             )
         elif (
             not configuration.disable_cuda_graph
-            and attention_backends[1] != "flashinfer"
+            and attention_backends[1] != graph_backend
         ):
             raise ValueError(
-                "MOSS-Speech decode CUDA graphs require flashinfer attention"
+                f"MOSS-Speech decode graphs require {graph_backend} attention"
             )
         else:
             pass
