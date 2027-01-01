@@ -15,7 +15,7 @@ from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.moss_speech.hf_config import (
-    KV_RESERVE_TOKENS,
+    KV_RESERVE_PAGES,
     MAX_CONTEXT_TOKENS,
     ensure_moss_speech_config_registered,
 )
@@ -137,7 +137,7 @@ class MossSpeechEngineBuilder(
         assert scheduler.model_runner is model_runner
         context_tokens = min(
             scheduler.model_config.context_len,
-            scheduler.max_total_num_tokens - KV_RESERVE_TOKENS,
+            scheduler.max_total_num_tokens - KV_RESERVE_PAGES * scheduler.page_size,
         )
         # note (ratish): max_req_len caps the prompt plus the output, and the longest prompt leaves one token to generate.
         scheduler.max_req_len = context_tokens

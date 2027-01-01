@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""MOSS-Speech on Intel XPU: engine policy."""
+"""MOSS-Speech on Intel XPU: engine policy and paged KV limits."""
 
 from __future__ import annotations
 
@@ -46,6 +46,9 @@ from tests.unit_test.fixtures.moss_speech_model import (
     assert_native_request_isolation,
     checkpoint_weights,
 )
+
+PAGE_TOKENS = 128
+POOL_TOKENS = 150 * PAGE_TOKENS
 
 
 @pytest.mark.parametrize(
@@ -96,3 +99,22 @@ def test_attention_backends_are_checked_against_the_platform(
     else:
         with pytest.raises(ValueError, match=error):
             MossSpeechEngineBuilder().validate_before_infrastructure(server_args)
+
+
+@pytest.mark.parametrize("page_size", [1, 64, PAGE_TOKENS])
+def test_the_longest_accepted_request_leaves_the_page_admission_charges(
+    page_size: int,
+) -> None:
+    runner = Mock()
+    scheduler = SimpleNamespace(
+        model_runner=runner,
+        model_config=SimpleNamespace(context_len=40960),
+        max_total_num_tokens=POOL_TOKENS,
+        page_size=page_size,
+    )
+
+    MossSpeechEngineBuilder().post_scheduler_setup(scheduler, runner)
+
+    assert scheduler.max_req_len + page_size < POOL_TOKENS
+    assert scheduler.max_req_len == POOL_TOKENS - 2 * page_size
+    assert scheduler.max_req_input_len == scheduler.max_req_len - 1
