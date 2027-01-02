@@ -634,7 +634,7 @@ async def send_warmup_requests(
             elif isinstance(request, CreateSpeechRequest):
                 post = http_client.post(
                     "/v1/audio/speech",
-                    json=request.model_dump(exclude_none=True),
+                    json=request.model_dump(exclude_unset=True),
                 )
             else:
                 post = http_client.post(
