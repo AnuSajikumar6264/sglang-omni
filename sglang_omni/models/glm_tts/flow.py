@@ -24,6 +24,7 @@ from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 
 from sglang_omni.models.glm_tts.constants import SPEECH_TOKEN_COUNT
 from sglang_omni.models.glm_tts.dit import MEL_BINS, SPEAKER_SIZE, DiffusionTransformer
+from sglang_omni.modules.hift.cuda_graph import HiftDecodeBody
 from sglang_omni.modules.hift.generator import HiFTGenerator
 
 # note (Haoyang Ping): GLM-TTS uses these rates and a ten-step cosine Euler schedule at inference.
@@ -33,6 +34,10 @@ FRAMES_PER_TOKEN = MEL_RATE // TOKEN_RATE
 FLOW_STEPS = 10
 GUIDANCE = 0.7
 FLOW_NOISE_SEED = 42
+# HiFT upsamples a 50 Hz mel frame to 480 samples and inverts spectra with a hop of 4.
+SPECTRUM_FRAMES_PER_MEL_FRAME = 120
+# oneDNN rebuilds every HiFT convolution at a new length, over a second per utterance on Arc Pro B60. Longer mel segments than the last width decode unpadded.
+XPU_VOCODER_FRAMES = (128, 256, 384, 512, 768, 1024, 1536)
 
 
 class FlowInput(NamedTuple):
@@ -80,6 +85,44 @@ class GlmTtsFlow:
             else:
                 pass
         self.vocoder.requires_grad_(False)
+        if device.type == "xpu":
+            self.vocoder_body: HiftDecodeBody = self.vocoder.decode_body
+            self.vocoder.decode_body = self.decode_padded_body
+            self.build_vocoder_kernels()
+        else:
+            pass
+
+    @torch.inference_mode()
+    def build_vocoder_kernels(self) -> None:
+        """Decode each padded width once so that requests reuse its convolutions."""
+        spectrum_bins = self.vocoder.istft_params["n_fft"] + 2
+        for frames in XPU_VOCODER_FRAMES:
+            self.decode_padded_body(
+                torch.zeros(1, MEL_BINS, frames, device=self.device),
+                torch.zeros(
+                    1,
+                    spectrum_bins,
+                    frames * SPECTRUM_FRAMES_PER_MEL_FRAME + 1,
+                    device=self.device,
+                ),
+            )
+
+    def decode_padded_body(
+        self, mel: torch.Tensor, source_spectrum: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Decode one mel segment at the next padded width, then crop it."""
+        frames = mel.size(-1)
+        padding = (
+            next((width for width in XPU_VOCODER_FRAMES if width >= frames), frames)
+            - frames
+        )
+        magnitude, phase = self.vocoder_body(
+            F.pad(mel, (0, padding)),
+            F.pad(source_spectrum, (0, padding * SPECTRUM_FRAMES_PER_MEL_FRAME)),
+            torch.full((mel.size(0),), frames, device=self.device),
+        )
+        spectrum_frames = source_spectrum.size(-1)
+        return magnitude[..., :spectrum_frames], phase[..., :spectrum_frames]
 
     @torch.inference_mode()
     def predict_mel(
