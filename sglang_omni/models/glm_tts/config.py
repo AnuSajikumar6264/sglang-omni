@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Serve a GLM-TTS checkpoint through the speech API."""
 
+import base64
 from typing import ClassVar, Self
 
 from pydantic import model_validator
@@ -11,6 +12,9 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.serve.protocol import CreateSpeechRequest
+from sglang_omni.serve.server_warmup import WARMUP_MAX_TOKENS, warmup_tone_wav_bytes
 
 FACTORIES = "sglang_omni.models.glm_tts.stages"
 
@@ -37,6 +41,12 @@ class GlmTtsPipelineConfig(PipelineConfig):
             "ref_text",
             "max_new_tokens",
         }
+    )
+    # The first request on XPU builds the kernels of all three stages, about 8 s on Arc Pro B60.
+    server_warmup_request_factory: ClassVar[str | None] = (
+        "sglang_omni.models.glm_tts.config.build_server_warmup_request"
+        if current_platform.is_xpu()
+        else None
     )
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         "tts_engine": EngineStageConfig
@@ -83,6 +93,20 @@ class GlmTtsPipelineConfig(PipelineConfig):
 
     def requires_uploaded_voice_for_named_voice(self) -> bool:
         return True
+
+
+def build_server_warmup_request(
+    pipeline_config: GlmTtsPipelineConfig,
+) -> CreateSpeechRequest:
+    """One short cloning request through the reference encoder, Llama and decoder."""
+    tone = base64.b64encode(warmup_tone_wav_bytes()).decode("ascii")
+    return CreateSpeechRequest(
+        input="The server reads this sentence to itself once before it reports ready.",
+        ref_audio=f"data:audio/wav;base64,{tone}",
+        ref_text="A short tone.",
+        response_format="wav",
+        max_new_tokens=WARMUP_MAX_TOKENS,
+    )
 
 
 EntryClass = GlmTtsPipelineConfig
