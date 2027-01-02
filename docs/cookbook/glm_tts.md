@@ -1,6 +1,6 @@
 # GLM-TTS
 
-Serve [GLM-TTS](https://huggingface.co/zai-org/GLM-TTS) on one CUDA GPU. Send a short reference recording, its transcript and a new Chinese or English sentence to `/v1/audio/speech`. The server returns one complete 24 kHz mono waveform. Use only voices you have permission to synthesize.
+Serve [GLM-TTS](https://huggingface.co/zai-org/GLM-TTS) on one CUDA GPU or [one Intel GPU](#intel-xpu). Send a short reference recording, its transcript and a new Chinese or English sentence to `/v1/audio/speech`. The server returns one complete 24 kHz mono waveform. Use only voices you have permission to synthesize.
 
 ## Prepare the checkpoint
 
@@ -57,6 +57,35 @@ response = requests.post(
 response.raise_for_status()
 Path("speech.wav").write_bytes(response.content)
 ```
+
+## Intel XPU
+
+Follow the [Intel XPU installation instructions](../other_platforms/installation_xpu.md), then prepare the checkpoint as above. GLM-TTS needs no extra packages. Put the three stages in one process, because separate processes share an Intel GPU poorly under load:
+
+```bash
+sgl-omni serve \
+  --model-path ./GLM-TTS \
+  --config examples/configs/glm_tts.yaml \
+  --model-name zai-org/GLM-TTS \
+  --preprocessing.process tts_engine \
+  --vocoder.process tts_engine \
+  --port 8000
+```
+
+The request above works unchanged. At startup the server builds the HiFT kernels for seven mel widths and sends itself one short cloning request. Each mel segment is then padded to the next width, because oneDNN otherwise rebuilds the convolutions for every new length, which takes over a second. Segments longer than 30.72 seconds decode unpadded.
+
+Measured on one Intel Arc Pro B60 (24 GB) with four English and four Chinese sentences, 2.5 to 12.5 seconds of speech each, one run per load:
+
+| Measurement | One process | Default three processes |
+| --- | ---: | ---: |
+| Startup with the checkpoint in the file cache | 32 s | 36 s |
+| Peak device memory | 10.75 GiB | 11.74 GiB |
+| Median latency, 1 request at a time | 2.05 s | 2.07 s |
+| Audio per second, 1 request at a time | 2.6 s | 2.8 s |
+| Audio per second, 4 concurrent requests | 4.4 s | 3.8 s |
+| Audio per second, 8 concurrent requests | 5.5 s | 4.6 s |
+
+The CAM++ speaker encoder runs on the CPU through ONNX Runtime, as on CUDA. Every other stage runs on the GPU.
 
 ## Request limits
 
